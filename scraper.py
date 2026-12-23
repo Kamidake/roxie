@@ -72,6 +72,7 @@ DEFAULT_EVENT_TZ = os.getenv('EVENT_DEFAULT_TZ', 'Asia/Manila').strip() or 'Asia
 DEFAULT_EVENT_HOURS = env_int('EVENT_DEFAULT_DURATION_HOURS', 3, minimum=1)
 EVENT_GRACE_MINUTES = env_int('EVENT_EXPIRED_GRACE_MINUTES', 60, minimum=0)
 DROP_EXPIRED_EVENTS = env_bool('DROP_EXPIRED_EVENTS', True)
+EXIT_ZERO_ON_AUTH_ERROR = env_bool('EXIT_ZERO_ON_AUTH_ERROR', False)
 
 TZ_ALIASES = {
     'UTC': ZoneInfo('UTC'),
@@ -810,6 +811,22 @@ def write_xmltv(path, entries, catalog=None):
     _atomic_write_text(path, xml_content)
 
 
+def _is_auth_error_message(msg):
+    text = str(msg or '').lower()
+    return 'http error 401' in text or 'http error 403' in text
+
+
+def _all_attempts_auth_blocked(attempts):
+    if not attempts:
+        return False
+    for attempt in attempts:
+        errs = attempt.get('errors') or []
+        page_errs = [e for e in errs if e.get('page')]
+        if not page_errs or not all(_is_auth_error_message(e.get('error')) for e in page_errs):
+            return False
+    return True
+
+
 def discover_roxie(base, pool):
     pages, errors, labels = {}, [], {base: 'RoxieStreams'}
     pending = {base}
@@ -945,6 +962,8 @@ def main():
 
     publish_unverified = env_bool('PUBLISH_UNVERIFIED_ON_EMPTY', PUBLISH_UNVERIFIED_ON_EMPTY)
     fail_on_empty = env_bool('FAIL_ON_EMPTY_PLAYABLE', FAIL_ON_EMPTY)
+    exit_zero_on_auth = env_bool('EXIT_ZERO_ON_AUTH_ERROR', EXIT_ZERO_ON_AUTH_ERROR)
+    validation_mode = os.getenv('VALIDATION_MODE', 'lightweight_hls')
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         if SCRAPE_ALL_BASES:
@@ -952,12 +971,35 @@ def main():
         else:
             pages, candidates, unsupported, errors, attempts = select_roxie(pool=pool)
 
-    if not candidates and fail_on_empty:
-        runtime_err = next(
-            (err.get('error') for err in reversed(errors) if err.get('error')),
-            'No HLS sources discovered',
-        )
-        raise RuntimeError(runtime_err)
+    auth_required = (not candidates) and _all_attempts_auth_blocked(attempts)
+
+    if not candidates:
+        report = {
+            'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+            'validation_mode': validation_mode,
+            'base': BASE,
+            'auth_required': auth_required,
+            'attempts': attempts,
+            'pages_crawled': len(pages),
+            'candidate_urls': 0,
+            'total_entries': 0,
+            'playable_entries': 0,
+            'published_entries': 0,
+            'verified_urls': 0,
+            'reachable_urls': 0,
+            'unsupported_pages': unsupported,
+            'errors': errors,
+        }
+        _atomic_write_text(report_path, json.dumps(report, indent=2))
+        if auth_required and exit_zero_on_auth:
+            return
+        if fail_on_empty:
+            runtime_err = next(
+                (err.get('error') for err in reversed(errors) if err.get('error')),
+                'No HLS sources discovered',
+            )
+            raise RuntimeError(runtime_err)
+        return
 
     flat_entries = [item for items in candidates.values() for item in items]
     flat_entries = filter_active_entries(flat_entries)
@@ -1015,11 +1057,11 @@ def main():
         e['url'] for e in entries if e.get('stream_status') in ('verified', 'reachable')
     })
 
-    validation_mode = os.getenv('VALIDATION_MODE', 'lightweight_hls')
     report = {
         'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(),
         'validation_mode': validation_mode,
         'base': BASE,
+        'auth_required': auth_required,
         'attempts': attempts,
         'pages_crawled': len(pages),
         'candidate_urls': len(candidates),
