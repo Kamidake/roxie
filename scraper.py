@@ -96,6 +96,8 @@ def clean_opt(value):
 
 
 UA = clean_opt(os.getenv('HTTP_USER_AGENT', DEFAULT_UA)) or DEFAULT_UA
+AUTH_HEADER = clean_opt(os.getenv('SOURCE_AUTH_HEADER', ''))
+COOKIE_HEADER = clean_opt(os.getenv('SOURCE_COOKIE', ''))
 
 UA_CANDIDATES = (
     UA,
@@ -450,10 +452,29 @@ def _origin_from_referer(referer):
 
 def fetch(url, referer=None, base_url=None):
     default_ref = clean_opt(referer) or (base_url or BASE)
+    headers = {
+        'User-Agent': UA,
+        'Referer': default_ref,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    }
+    origin = _origin_from_referer(default_ref)
+    if origin:
+        headers['Origin'] = origin
+    if AUTH_HEADER:
+        headers['Authorization'] = AUTH_HEADER
+    if COOKIE_HEADER:
+        headers['Cookie'] = COOKIE_HEADER
+
     for attempt in range(2):
         try:
-            with urlopen(Request(url, headers={'User-Agent': UA, 'Referer': default_ref}), timeout=TIMEOUT) as response:
+            with urlopen(Request(url, headers=headers), timeout=TIMEOUT) as response:
                 return response.read(2_000_000).decode('utf-8', errors='replace')
+        except HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                raise
+            if attempt:
+                raise
+            time.sleep(0.5)
         except Exception:
             if attempt:
                 raise
@@ -528,12 +549,18 @@ def extract_sources(text, page, domain_loader=load_domains):
     domains = []
     origin = _origin_from_referer(page) or page
     for name in set(re.findall(r"fetch\(\s*['\"]([^'\"]+\.txt)['\"]", text)):
+        try:
+            content = domain_loader(urljoin(page, name), origin)
+        except Exception:
+            continue
         domains += [
             d.strip()
-            for d in domain_loader(urljoin(page, name), origin).splitlines()
+            for d in content.splitlines()
             if re.fullmatch(r'[A-Za-z0-9.-]+', d.strip())
         ]
     if not domains:
+        if sources:
+            return sorted(sources)
         raise ValueError('No current stream domains could be loaded')
     for path, subdomain in calls:
         for domain in sorted(set(domains)):
@@ -730,7 +757,7 @@ def prepare_published_entries(entries):
     """Filter expired/blocked entries and lock deterministic tvg_id values."""
     prepared = []
     for entry in entries:
-        if is_stream_expired(entry):
+        if DROP_EXPIRED_EVENTS and is_stream_expired(entry):
             continue
         referrer = _entry_referrer(entry)
         if is_blocked_referrer(referrer, extract_referrer(entry)):
@@ -764,7 +791,7 @@ def render(entries):
     return '\n'.join(lines) + '\n'
 
 
-def write_playlist(path, content):
+def _atomic_write_text(path, content):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(f'{path}.tmp')
@@ -772,15 +799,15 @@ def write_playlist(path, content):
     temporary.replace(target)
 
 
+def write_playlist(path, content):
+    _atomic_write_text(path, content)
+
+
 def write_xmltv(path, entries, catalog=None):
     xml_content = build_xmltv(entries, catalog=catalog)
     if isinstance(xml_content, bytes):
         xml_content = xml_content.decode('utf-8')
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(f'{path}.tmp')
-    temporary.write_text(xml_content, encoding='utf-8')
-    temporary.replace(target)
+    _atomic_write_text(path, xml_content)
 
 
 def discover_roxie(base, pool):
@@ -806,7 +833,6 @@ def discover_roxie(base, pool):
                     if url not in pages:
                         pending.add(url)
             except Exception as exc:
-                pages[page] = ''
                 errors.append({'page': page, 'error': str(exc)})
     if pending - pages.keys():
         errors.append({'error': 'Crawl depth limit reached'})
@@ -1005,8 +1031,7 @@ def main():
         'unsupported_pages': unsupported,
         'errors': errors,
     }
-    Path(report_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(report_path).write_text(json.dumps(report, indent=2), encoding='utf-8')
+    _atomic_write_text(report_path, json.dumps(report, indent=2))
 
     if flat_entries and not published_entries and fail_on_empty and not publish_unverified and not is_partial_discovery:
         raise SystemExit(1)
