@@ -973,6 +973,13 @@ def main():
 
     auth_required = (not candidates) and _all_attempts_auth_blocked(attempts)
 
+    if not candidates and fail_on_empty and not (auth_required and exit_zero_on_auth):
+        runtime_err = next(
+            (err.get('error') for err in reversed(errors) if err.get('error')),
+            'No HLS sources discovered',
+        )
+        raise RuntimeError(runtime_err)
+
     if not candidates:
         report = {
             'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -991,14 +998,6 @@ def main():
             'errors': errors,
         }
         _atomic_write_text(report_path, json.dumps(report, indent=2))
-        if auth_required and exit_zero_on_auth:
-            return
-        if fail_on_empty:
-            runtime_err = next(
-                (err.get('error') for err in reversed(errors) if err.get('error')),
-                'No HLS sources discovered',
-            )
-            raise RuntimeError(runtime_err)
         return
 
     flat_entries = [item for items in candidates.values() for item in items]
