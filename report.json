@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-23T03:22:33.945920+00:00",
+  "generated_at": "2026-12-23T04:05:43.556252+00:00",
   "validation_mode": "lightweight_hls",
   "base": "https://roxiestreams.info/",
   "attempts": [
     {
       "base": "https://roxiestreams.info/",
-      "pages": 1,
+      "pages": 0,
       "errors": [
         {
           "page": "https://roxiestreams.info/",
@@ -18,7 +18,7 @@
     },
     {
       "base": "https://roxiestreams.biz/",
-      "pages": 1,
+      "pages": 0,
       "errors": [
         {
           "page": "https://roxiestreams.biz/",
@@ -31,7 +31,7 @@
     },
     {
       "base": "https://roxiestreams.su/",
-      "pages": 1,
+      "pages": 0,
       "errors": [
         {
           "page": "https://roxiestreams.su/",
@@ -43,7 +43,7 @@
       ]
     }
   ],
-  "pages_crawled": 1,
+  "pages_crawled": 0,
   "candidate_urls": 0,
   "total_entries": 0,
   "playable_entries": 0,
